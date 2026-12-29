@@ -484,6 +484,97 @@ local function make_defaults(lua_version, target_cpu, platforms, home)
       defaults.variables.PWD = "cd"
       defaults.variables.CC = os.getenv("CC") or "cc"
       defaults.variables.LD = os.getenv("CC") or "cc"
+   elseif platforms.mingw32 and not (platforms.cygwin or platforms.msys) then
+      -- below, we are going to adjust
+      -- defaults.external_deps_dirs table
+      -- to have the following entries:
+      --
+      --    [1] = "C:\\external",
+      --    [2] = "<compiler_dir>",
+      --    [3] = "<compiler_dir>\\<compiler_triplet>",
+      --    [4] = "C:\\windows\\system32"
+      --
+      -- reasoning for the entries: usually,
+      -- WINAPI headers and libraries are placed inside
+      -- the compiler sysroot. For MinGW on Windows,
+      -- these are stored within <compiler_dir>
+      -- (e.g.: MSYS2 and the legacy MinGW at sourceforge),
+      -- but other toolchain providers may install headers
+      -- and libraries within <compiler_dir>\<compiler_triplet>
+      -- (e.g.: winlibs, niXman, nuwen, ...)
+      --
+      -- notes for <compiler_dir> and <compiler_triplet>:
+      --
+      --    1) <compiler_dir>: of course, is the path to
+      --       compiler directory
+      --
+      --    2) <compiler_triplet>: for x86_64, it is
+      --       x86_64-w64-mingw32 (the best manner
+      --       to get it goes through: `gcc -dumpmachine`)
+      --
+
+      local compiler_triplet = util.popen_read(
+         defaults.variables.CC .. " -dumpmachine"
+      )
+
+      compiler_triplet = compiler_triplet ~= "" and
+         compiler_triplet or
+         os.getenv("MINGW_CHOST") or
+         (target_cpu == "x86_64" and
+            "x86_64-w64-mingw32" or
+            "mingw32")
+
+      compiler_triplet = compiler_triplet:lower()
+
+      -- get the path (possibly quoted) to compiler
+      local cc_path = defaults.variables.CC:match("^\"([^\"]+)\"") or
+         defaults.variables.CC
+
+      -- get the basename of cc
+      local cc_basename = cc_path:match("[\\/]*([^\\/]+)$")
+
+      -- get the directory of cc
+      local cc_bindir = cc_basename ~= cc_path and
+         cc_path:gsub("[\\/]*[^\\/]+$", "") or ""
+
+      -- normalize dirsep from / to \
+      cc_bindir = cc_bindir:gsub("/", "\\")
+
+      local cmd = cc_bindir == "" and
+         ("%%COMSPEC%% /C WHERE %s"):format(cc_basename) or
+         ("%%COMSPEC%% /C WHERE /R \"%s\" %s"):format(cc_bindir, cc_basename)
+
+      -- we invoke
+      --
+      --   cmd.exe /C where /R <compiler_bindir> <compiler_basename>
+      --
+      -- to resolve the full path to the compiler
+      local where_output = util.popen_read(cmd)
+
+      -- if we found it, obtain the paths again
+      if where_output ~= "" then
+         -- get the basename
+         cc_basename = where_output:match("[\\/]*([^\\/]+)$")
+
+         -- get the bindir
+         cc_bindir = cc_basename ~= where_output and
+            where_output:gsub("[\\/]*[^\\/]+$", "") or ""
+
+         -- normalize dirsep from / to \
+         cc_bindir = cc_bindir:gsub("/", "\\")
+      end
+
+      -- erase a possibly trailing /bin from bindir
+      local cc_dir = dir.normalize(
+         cc_bindir:gsub("[\\/]*[bB][iI][nN]$", ""):lower()
+      )
+
+      defaults.external_deps_dirs = {
+         dir.path("c:", "external"),
+         cc_dir,
+         dir.path(cc_dir, compiler_triplet),
+         dir.path("c:", "windows", "system32"),
+      }
    end
 
    if platforms.bsd then
